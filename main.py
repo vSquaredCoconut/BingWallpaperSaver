@@ -612,20 +612,20 @@ class App:
             messagebox.showerror(APP_TITLE, f"创建快捷键失败：\n{err}")
             return
         self.log(f"✓ 已在桌面创建快捷方式：{lnk.name}")
-        self.log("  按 Ctrl+Alt+B 即可静默保存，结果会自动关闭窗口")
+        self.log("  按 Ctrl+Alt+B 即可静默保存，窗口会留在原地等你确认")
         messagebox.showinfo(
             APP_TITLE,
             "已在桌面创建快捷方式「保存必应壁纸」。\n\n"
             "按 Ctrl+Alt+B 即可随时保存今日壁纸，\n"
-            "保存完成后窗口会自动关闭。\n\n"
+            "保存完成后窗口会留在原地，\n"
+            "你确认结果后自行关闭即可。\n\n"
             "如需换键位：右键该快捷方式 → 属性 → 快捷键 里改。",
         )
 
     def _auto_flow(self):
         ok = self.do_save()
         if ok:
-            self.log("快捷键触发完成，4 秒后自动关闭")
-            self.root.after(4000, self.root.destroy)
+            self.log("快捷键触发完成，窗口保持打开，确认后可自行关闭")
         else:
             self.log("自动保存未完成，请手动检查路径")
 
