@@ -253,16 +253,6 @@ def save_image(src: Path, dest_dir: Path):
     return target, "copied"
 
 
-def short_name(name: str, limit: int = 30) -> str:
-    """文件名太长时中间截断，避免状态行折成三行。"""
-    if len(name) <= limit:
-        return name
-    keep = limit - 1
-    head = (keep + 1) // 2
-    tail = keep - head
-    return f"{name[:head]}…{name[-tail:]}"
-
-
 def describe(path: Path) -> str:
     parts = [f"{image_date(path):%Y-%m-%d}"]
     if HAS_PIL:
@@ -424,8 +414,6 @@ class App:
             self.mode.get() == "manual" or registry_or_cache_available()
         ):
             self._show_ready()
-            if self.mode.get() == "auto":
-                self.root.after(120, self._silent_check)
         else:
             self._show_setup()
             if self.mode.get() == "auto":
@@ -541,8 +529,8 @@ class App:
         )
         self.cfg["dest_dir"] = dest_text
         save_config(self.cfg)
+        self.status_var.set("")
         self._show_ready()
-        self.status_var.set("已就绪")
 
     # ---------------- 第二步：只剩一个按钮
 
@@ -577,7 +565,7 @@ class App:
 
         bottom = tk.Frame(page, bg=BG)
         bottom.pack(fill="x", pady=(10, 0))
-        link_button(bottom, "设置", self._back_to_setup).pack(side="left")
+        link_button(bottom, "返回", self._back_to_setup).pack(side="left")
         return page
 
     # ---------------- 页面切换
@@ -613,13 +601,6 @@ class App:
             return resolve_manual(self.path_var.get())
         return detect()
 
-    def _silent_check(self):
-        src, note = detect()
-        if src:
-            self.status_var.set(f"今日：{image_date(src):%m月%d日}")
-        else:
-            self.status_var.set(note)
-
     def do_save(self):
         src, note = self._current_source()
         if not src:
@@ -632,9 +613,9 @@ class App:
             self.status_var.set(f"✗ 保存失败：{exc}")
             return False
         if state == "copied":
-            self.status_var.set(f"✓ 已保存 {short_name(target.name)}")
+            self.status_var.set("已保存")
         else:
-            self.status_var.set("• 这张已经存过了")
+            self.status_var.set("os:这张已经存过了")
         return True
 
     def _shortcut(self):
