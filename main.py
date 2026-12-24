@@ -576,15 +576,22 @@ class App:
         y = (self.root.winfo_screenheight() - height) // 2 - 40
         self.root.geometry(f"{width}x{height}+{max(x, 0)}+{max(y, 0)}")
 
+    def _fit(self, page: tk.Frame, width: int, height: int):
+        """窗口尺寸取设计值与内容所需尺寸的较大者，避免高 DPI 下文字被裁。"""
+        self.root.update_idletasks()
+        self._center(
+            max(width, page.winfo_reqwidth()), max(height, page.winfo_reqheight())
+        )
+
     def _show_setup(self):
         self.ready_page.pack_forget()
         self.setup_page.pack(fill="both", expand=True)
-        self._center(560, 264)
+        self._fit(self.setup_page, 560, 264)
 
     def _show_ready(self):
         self.setup_page.pack_forget()
         self.ready_page.pack(fill="both", expand=True)
-        self._center(342, 180)
+        self._fit(self.ready_page, 342, 180)
 
     def _back_to_setup(self):
         self.cfg["ready"] = False
