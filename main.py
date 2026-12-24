@@ -11,6 +11,8 @@
 2. 注册表不可用时，扫描必应壁纸的缓存目录，按文件名前缀的日期
    (YYYYMMDD_) 取最新的一张。
 
+界面：两步式。先填缓存地址与保存位置并确认，之后只剩一个保存按钮。
+
 许可：MIT
 """
 
@@ -24,13 +26,13 @@ import subprocess
 import sys
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox
 
 try:
-    from PIL import Image, ImageTk
+    from PIL import Image
 
     HAS_PIL = True
-except Exception:  # 没装 Pillow 也能用，只是不显示预览图
+except Exception:  # 没装 Pillow 也能用，只是取不到分辨率信息
     HAS_PIL = False
 
 
@@ -40,6 +42,20 @@ DATE_PREFIX = re.compile(r"^(\d{8})_")
 # 缓存目录里这些子目录放的是缩略图/动画素材，不能当作壁纸
 SKIP_DIRS = {"thumbnails", "animassets", "shortcuts"}
 DEFAULT_DEST = Path.home() / "Pictures" / "Bing壁纸"
+
+# 界面用的极简视觉变量：白底、单一强调色、无阴影
+BG = "#FFFFFF"
+FG = "#1A1A1A"
+MUTED = "#6E6E6E"
+ACCENT = "#0F6CBD"
+ACCENT_HOVER = "#0B5394"
+BORDER = "#D0D0D0"
+
+F_TITLE = ("Microsoft YaHei UI", 13, "bold")
+F_BODY = ("Microsoft YaHei UI", 9)
+F_LABEL = ("Microsoft YaHei UI", 8)
+F_BTN = ("Microsoft YaHei UI", 13, "bold")
+F_LINK = ("Microsoft YaHei UI", 8)
 
 _config_path = None
 
@@ -237,6 +253,16 @@ def save_image(src: Path, dest_dir: Path):
     return target, "copied"
 
 
+def short_name(name: str, limit: int = 30) -> str:
+    """文件名太长时中间截断，避免状态行折成三行。"""
+    if len(name) <= limit:
+        return name
+    keep = limit - 1
+    head = (keep + 1) // 2
+    tail = keep - head
+    return f"{name[:head]}…{name[-tail:]}"
+
+
 def describe(path: Path) -> str:
     parts = [f"{image_date(path):%Y-%m-%d}"]
     if HAS_PIL:
@@ -338,296 +364,295 @@ $s.Save()
 # ---------------------------------------------------------------- 界面
 
 
+def link_button(parent, text, command):
+    """极简文字链，用于“设置”“创建快捷键”这类次要入口。"""
+    lbl = tk.Label(
+        parent,
+        text=text,
+        bg=BG,
+        fg=MUTED,
+        font=F_LINK,
+        cursor="hand2",
+    )
+    lbl.bind("<Button-1>", lambda _e: command())
+    lbl.bind("<Enter>", lambda _e: lbl.configure(fg=ACCENT))
+    lbl.bind("<Leave>", lambda _e: lbl.configure(fg=MUTED))
+    return lbl
+
+
+def ghost_button(parent, text, command, width=6):
+    """次级按钮：白底细边，不抢主按钮的视觉重量。"""
+    return tk.Button(
+        parent,
+        text=text,
+        command=command,
+        width=width,
+        bg=BG,
+        fg=FG,
+        activebackground="#F2F2F2",
+        activeforeground=FG,
+        font=F_BODY,
+        relief="solid",
+        bd=1,
+        cursor="hand2",
+    )
+
+
 class App:
     def __init__(self, root: tk.Tk, auto_run: bool = False):
         self.root = root
         self.cfg = load_config()
-        self.src_path = None
-        self._photo = None
-        self._fitted = False
-        self.auto_run = auto_run
-
         self.mode = tk.StringVar(value=self.cfg.get("mode", "auto"))
         self.path_var = tk.StringVar(value=self.cfg.get("manual_path", ""))
         self.dest_var = tk.StringVar(
             value=self.cfg.get("dest_dir") or str(DEFAULT_DEST)
         )
-        self.status_var = tk.StringVar(value="尚未定位壁纸")
+        self.status_var = tk.StringVar(value="")
 
-        self._build_ui()
-        self._sync_mode()
-        self.root.after(450, self._fit_window)
-        if auto_run:
-            self.root.after(150, self._auto_flow)
-
-    def _fit_window(self):
-        """内容渲染完成后按真实需求高度收一次窗口，避免底部被任务栏挡住。"""
-        if self._fitted:
-            return
-        self._fitted = True
-        self.root.update_idletasks()
-        height = min(
-            self.root.winfo_reqheight() + 10, self.root.winfo_screenheight() - 80
-        )
-        self.root.geometry(f"680x{max(height, 560)}")
-
-    # ---------------- 布局
-
-    def _build_ui(self):
         self.root.title(APP_TITLE)
-        self.root.geometry("680x700")
-        self.root.minsize(620, 600)
+        self.root.configure(bg=BG)
+        self.root.resizable(False, False)
 
-        style = ttk.Style()
-        style.configure("Title.TLabel", font=("Microsoft YaHei UI", 14, "bold"))
-        style.configure("Hint.TLabel", foreground="#666666")
-        style.configure("Go.TButton", font=("Microsoft YaHei UI", 11, "bold"))
+        self.setup_page = self._build_setup()
+        self.ready_page = self._build_ready()
 
-        pad = {"padx": 14}
-        outer = ttk.Frame(self.root, padding=14)
-        outer.pack(fill="both", expand=True)
-
-        ttk.Label(outer, text=APP_TITLE, style="Title.TLabel").pack(anchor="w")
-        ttk.Label(
-            outer,
-            text="从本机必应壁纸缓存中取出当前正在显示的那一张，另存到你的文件夹。",
-            style="Hint.TLabel",
-        ).pack(anchor="w", pady=(2, 12))
-
-        # ① 壁纸来源
-        src_box = ttk.LabelFrame(outer, text=" ① 壁纸来源 ", padding=10)
-        src_box.pack(fill="x", **pad)
-
-        mode_row = ttk.Frame(src_box)
-        mode_row.pack(fill="x")
-        ttk.Radiobutton(
-            mode_row,
-            text="自动寻找地址",
-            value="auto",
-            variable=self.mode,
-            command=self._sync_mode,
-        ).pack(side="left")
-        ttk.Radiobutton(
-            mode_row,
-            text="手动输入地址",
-            value="manual",
-            variable=self.mode,
-            command=self._sync_mode,
-        ).pack(side="left", padx=(16, 0))
-        self.detect_btn = ttk.Button(
-            mode_row, text="立即检测", width=10, command=self.do_detect
-        )
-        self.detect_btn.pack(side="right")
-
-        path_row = ttk.Frame(src_box)
-        path_row.pack(fill="x", pady=(8, 0))
-        self.path_entry = ttk.Entry(path_row, textvariable=self.path_var)
-        self.path_entry.pack(side="left", fill="x", expand=True)
-        self.browse_btn = ttk.Button(
-            path_row, text="浏览…", width=8, command=self.do_browse_source
-        )
-        self.browse_btn.pack(side="left", padx=(6, 0))
-
-        ttk.Label(
-            src_box,
-            text="提示：自动模式读注册表，拿到的就是此刻桌面正在用的那张；"
-            "手动模式可填图片路径，也可填缓存目录（如 ...\\LocalState\\images）。",
-            style="Hint.TLabel",
-            wraplength=590,
-            justify="left",
-        ).pack(anchor="w", pady=(6, 0))
-
-        info_row = ttk.Frame(src_box)
-        info_row.pack(fill="x", pady=(8, 0))
-        ttk.Label(info_row, text="状态：").pack(side="left")
-        ttk.Label(
-            info_row, textvariable=self.status_var, foreground="#1a7f37"
-        ).pack(side="left")
-
-        self.preview = ttk.Label(
-            src_box, text="（有预览图时显示在这里）", anchor="center", style="Hint.TLabel"
-        )
-        self.preview.pack(fill="x", pady=(8, 0))
-
-        # ② 保存位置
-        dest_box = ttk.LabelFrame(outer, text=" ② 保存位置 ", padding=10)
-        dest_box.pack(fill="x", pady=(12, 0), **pad)
-
-        dest_row = ttk.Frame(dest_box)
-        dest_row.pack(fill="x")
-        self.dest_entry = ttk.Entry(dest_row, textvariable=self.dest_var)
-        self.dest_entry.pack(side="left", fill="x", expand=True)
-        ttk.Button(
-            dest_row, text="选择…", width=8, command=self.do_pick_dest
-        ).pack(side="left", padx=(6, 0))
-        ttk.Button(
-            dest_row, text="打开", width=6, command=self.do_open_dest
-        ).pack(side="left", padx=(6, 0))
-
-        ttk.Label(
-            dest_box,
-            text="这个位置会被记住，下次打开直接沿用。保存时保留 Bing 原始文件名。",
-            style="Hint.TLabel",
-        ).pack(anchor="w", pady=(6, 0))
-
-        # ③ 执行
-        action = ttk.Frame(outer)
-        action.pack(fill="x", pady=(14, 0), **pad)
-        ttk.Button(
-            action, text="存下今日壁纸", style="Go.TButton", command=self.do_save
-        ).pack(side="left")
-
-        footer = ttk.Frame(action)
-        footer.pack(side="right")
-        ttk.Button(
-            footer, text="创建快捷键", width=12, command=self.do_shortcut
-        ).pack(side="left")
-
-        # 日志
-        log_box = ttk.LabelFrame(outer, text=" 运行记录 ", padding=8)
-        log_box.pack(fill="both", expand=True, pady=(12, 0), **pad)
-        self.log_text = tk.Text(
-            log_box,
-            height=4,
-            wrap="word",
-            relief="flat",
-            background="#f6f6f6",
-            font=("Microsoft YaHei UI", 9),
-        )
-        self.log_text.pack(fill="both", expand=True)
-        self.log_text.configure(state="disabled")
-
-        self.log(f"保存位置：{self.dest_var.get()}")
-        if self.mode.get() == "auto":
-            self.root.after(300, self.do_detect)
-
-    # ---------------- 交互
-
-    def log(self, message: str):
-        self.log_text.configure(state="normal")
-        self.log_text.insert("end", message.rstrip() + "\n")
-        self.log_text.see("end")
-        self.log_text.configure(state="disabled")
-
-    def _sync_mode(self):
-        manual = self.mode.get() == "manual"
-        self.path_entry.configure(state="normal" if manual else "readonly")
-        self.browse_btn.configure(state="normal" if manual else "disabled")
-        self.detect_btn.configure(state="disabled" if manual else "normal")
-        self.cfg["mode"] = self.mode.get()
-        save_config(self.cfg)
-
-    def do_detect(self):
-        path, note = detect()
-        self.path_var.set(str(path) if path else "")
-        self.status_var.set(note)
-        if path:
-            self.show_preview(path)
-            self.log(f"自动定位成功：{path}")
+        if auto_run:
+            # 快捷键触发的启动方式：直接存，窗口留着让用户看结果
+            self._show_ready()
+            self.root.after(120, self.do_save)
+        elif self.cfg.get("ready") and (
+            self.mode.get() == "manual" or registry_or_cache_available()
+        ):
+            self._show_ready()
+            if self.mode.get() == "auto":
+                self.root.after(120, self._silent_check)
         else:
-            self.log("自动定位失败，请切到“手动输入地址”填写路径")
+            self._show_setup()
+            if self.mode.get() == "auto":
+                self.root.after(120, self._detect_fill)
 
-    def do_browse_source(self):
+    # ---------------- 第一步：填写与确认
+
+    def _build_setup(self) -> tk.Frame:
+        page = tk.Frame(self.root, bg=BG, padx=22, pady=18)
+
+        tk.Label(
+            page, text="填好地址，确认后只留一个保存按钮", bg=BG, fg=MUTED, font=F_LABEL
+        ).pack(anchor="w", pady=(0, 14))
+
+        tk.Label(page, text="壁纸缓存地址", bg=BG, fg=FG, font=F_BODY).pack(anchor="w")
+        row1 = tk.Frame(page, bg=BG)
+        row1.pack(fill="x", pady=(4, 14))
+        self.path_entry = tk.Entry(
+            row1,
+            textvariable=self.path_var,
+            font=F_BODY,
+            bg=BG,
+            fg=FG,
+            relief="solid",
+            bd=1,
+            highlightthickness=0,
+            insertbackground=FG,
+        )
+        self.path_entry.pack(side="left", fill="x", expand=True, ipady=4)
+        ghost_button(row1, "浏览", self._browse_src).pack(side="left", padx=(8, 0))
+
+        tk.Label(page, text="保存位置", bg=BG, fg=FG, font=F_BODY).pack(anchor="w")
+        row2 = tk.Frame(page, bg=BG)
+        row2.pack(fill="x", pady=(4, 0))
+        self.dest_entry = tk.Entry(
+            row2,
+            textvariable=self.dest_var,
+            font=F_BODY,
+            bg=BG,
+            fg=FG,
+            relief="solid",
+            bd=1,
+            highlightthickness=0,
+            insertbackground=FG,
+        )
+        self.dest_entry.pack(side="left", fill="x", expand=True, ipady=4)
+        ghost_button(row2, "选择", self._pick_dest).pack(side="left", padx=(8, 0))
+
+        bottom = tk.Frame(page, bg=BG)
+        bottom.pack(fill="x", pady=(18, 0))
+        link_button(bottom, "创建桌面快捷键", self._shortcut).pack(side="left")
+
+        self.confirm_btn = tk.Button(
+            bottom,
+            text="确定",
+            command=self._confirm,
+            bg=ACCENT,
+            fg="#FFFFFF",
+            activebackground=ACCENT_HOVER,
+            activeforeground="#FFFFFF",
+            font=F_BODY,
+            relief="flat",
+            bd=0,
+            padx=22,
+            pady=6,
+            cursor="hand2",
+        )
+        self.confirm_btn.pack(side="right")
+        return page
+
+    def _browse_src(self):
         chosen = filedialog.askopenfilename(
-            title="选择壁纸图片",
+            title="选择壁纸图片或缓存目录",
             filetypes=[("图片文件", "*.jpg *.jpeg *.png *.bmp *.gif *.webp")],
         )
         if chosen:
             self.path_var.set(chosen)
-            self.src_path = Path(chosen)
-            self.status_var.set("手动指定：图片文件")
-            self.show_preview(self.src_path)
-            self.cfg["manual_path"] = chosen
-            save_config(self.cfg)
+            self.mode.set("manual")
 
-    def do_pick_dest(self):
+    def _pick_dest(self):
         chosen = filedialog.askdirectory(
-            title="选择壁纸保存文件夹", initialdir=self.dest_var.get() or str(Path.home())
+            title="选择保存位置", initialdir=self.dest_var.get() or str(Path.home())
         )
         if chosen:
             self.dest_var.set(chosen)
-            self.cfg["dest_dir"] = chosen
-            save_config(self.cfg)
-            self.log(f"保存位置已改为：{chosen}")
 
-    def do_open_dest(self):
-        target = Path(self.dest_var.get())
-        try:
-            target.mkdir(parents=True, exist_ok=True)
-            os.startfile(target)  # noqa: S606 - Windows 打开资源管理器
-        except Exception as exc:
-            self.log(f"打开文件夹失败：{exc}")
+    def _detect_fill(self):
+        """自动模式下把检测结果填进输入框，用户可见可改。"""
+        src, _ = detect()
+        if src:
+            self.path_var.set(str(src))
+            self.mode.set("auto")
 
-    def show_preview(self, path: Path):
-        if not HAS_PIL:
-            self.preview.configure(text="（未安装 Pillow，已跳过预览）")
+    def _confirm(self):
+        src, note = self._current_source()
+        if not src:
+            messagebox.showwarning(APP_TITLE, f"{note}\n\n请检查壁纸缓存地址。")
+            return
+        dest_text = self.dest_var.get().strip()
+        if not dest_text:
+            messagebox.showwarning(APP_TITLE, "请先选择保存位置。")
             return
         try:
-            with Image.open(path) as im:
-                im = im.copy()
-                im.thumbnail((480, 140))
-                self._photo = ImageTk.PhotoImage(im)
-            self.preview.configure(image=self._photo, text="")
-        except Exception:
-            self.preview.configure(image="", text="（预览加载失败）")
+            Path(dest_text).mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            messagebox.showerror(APP_TITLE, f"保存位置不可用：\n{exc}")
+            return
 
-    def _resolve_source(self):
+        self.cfg["ready"] = True
+        self.cfg["mode"] = self.mode.get()
+        self.cfg["manual_path"] = (
+            self.path_var.get().strip() if self.mode.get() == "manual" else ""
+        )
+        self.cfg["dest_dir"] = dest_text
+        save_config(self.cfg)
+        self._show_ready()
+        self.status_var.set("已就绪")
+
+    # ---------------- 第二步：只剩一个按钮
+
+    def _build_ready(self) -> tk.Frame:
+        page = tk.Frame(self.root, bg=BG, padx=24, pady=22)
+
+        self.save_btn = tk.Button(
+            page,
+            text="保存壁纸",
+            command=self.do_save,
+            bg=ACCENT,
+            fg="#FFFFFF",
+            activebackground=ACCENT_HOVER,
+            activeforeground="#FFFFFF",
+            font=F_BTN,
+            relief="flat",
+            bd=0,
+            pady=13,
+            cursor="hand2",
+        )
+        self.save_btn.pack(fill="x")
+
+        tk.Label(
+            page,
+            textvariable=self.status_var,
+            bg=BG,
+            fg=MUTED,
+            font=F_BODY,
+            wraplength=290,
+            justify="center",
+        ).pack(pady=(11, 0))
+
+        bottom = tk.Frame(page, bg=BG)
+        bottom.pack(fill="x", pady=(10, 0))
+        link_button(bottom, "设置", self._back_to_setup).pack(side="left")
+        return page
+
+    # ---------------- 页面切换
+
+    def _center(self, width: int, height: int):
+        self.root.update_idletasks()
+        x = (self.root.winfo_screenwidth() - width) // 2
+        y = (self.root.winfo_screenheight() - height) // 2 - 40
+        self.root.geometry(f"{width}x{height}+{max(x, 0)}+{max(y, 0)}")
+
+    def _show_setup(self):
+        self.ready_page.pack_forget()
+        self.setup_page.pack(fill="both", expand=True)
+        self._center(560, 264)
+
+    def _show_ready(self):
+        self.setup_page.pack_forget()
+        self.ready_page.pack(fill="both", expand=True)
+        self._center(342, 180)
+
+    def _back_to_setup(self):
+        self.cfg["ready"] = False
+        save_config(self.cfg)
+        self.status_var.set("")
+        self._show_setup()
         if self.mode.get() == "auto":
-            path, note = detect()
-            if path:
-                self.path_var.set(str(path))
-                self.status_var.set(note)
-            return path, note
-        return resolve_manual(self.path_var.get())
+            self._detect_fill()
+
+    # ---------------- 核心动作
+
+    def _current_source(self):
+        if self.mode.get() == "manual":
+            return resolve_manual(self.path_var.get())
+        return detect()
+
+    def _silent_check(self):
+        src, note = detect()
+        if src:
+            self.status_var.set(f"今日：{image_date(src):%m月%d日}")
+        else:
+            self.status_var.set(note)
 
     def do_save(self):
-        src, note = self._resolve_source()
+        src, note = self._current_source()
         if not src:
-            self.status_var.set(note)
-            self.log(f"✗ {note}")
+            self.status_var.set(f"✗ {note}")
             return False
-        self.src_path = src
-        self.show_preview(src)
         dest = Path(self.dest_var.get().strip() or DEFAULT_DEST)
         try:
             target, state = save_image(src, dest)
         except Exception as exc:
-            self.log(f"✗ 保存失败：{exc}")
-            messagebox.showerror(APP_TITLE, f"保存失败：\n{exc}")
+            self.status_var.set(f"✗ 保存失败：{exc}")
             return False
-        self.status_var.set(note)
         if state == "copied":
-            self.log(f"✓ 已保存：{target}")
-            self.log(f"  图片信息：{describe(src)}")
+            self.status_var.set(f"✓ 已保存 {short_name(target.name)}")
         else:
-            self.log(f"• 该壁纸此前已保存过，跳过覆盖：{target}")
-        self.cfg["dest_dir"] = str(dest)
-        save_config(self.cfg)
+            self.status_var.set("• 这张已经存过了")
         return True
 
-    def do_shortcut(self):
+    def _shortcut(self):
         lnk, err = create_shortcut("Ctrl+Alt+B")
         if not lnk:
-            self.log(f"✗ 创建快捷键失败：{err}")
             messagebox.showerror(APP_TITLE, f"创建快捷键失败：\n{err}")
             return
-        self.log(f"✓ 已在桌面创建快捷方式：{lnk.name}")
-        self.log("  按 Ctrl+Alt+B 即可静默保存，窗口会留在原地等你确认")
         messagebox.showinfo(
             APP_TITLE,
-            "已在桌面创建快捷方式「保存必应壁纸」。\n\n"
-            "按 Ctrl+Alt+B 即可随时保存今日壁纸，\n"
-            "保存完成后窗口会留在原地，\n"
-            "你确认结果后自行关闭即可。\n\n"
-            "如需换键位：右键该快捷方式 → 属性 → 快捷键 里改。",
+            "桌面已生成「保存必应壁纸」。\n\n"
+            "按 Ctrl+Alt+B 直接保存，窗口会留在原地。\n"
+            "要换键位：右键该快捷方式 → 属性 → 快捷键。",
         )
 
-    def _auto_flow(self):
-        ok = self.do_save()
-        if ok:
-            self.log("快捷键触发完成，窗口保持打开，确认后可自行关闭")
-        else:
-            self.log("自动保存未完成，请手动检查路径")
+
+def registry_or_cache_available() -> bool:
+    """开机时判断本机是否还找得到必应壁纸，找不到就退回设置页。"""
+    return registry_wallpaper() is not None or bool(cache_roots())
 
 
 def main():
